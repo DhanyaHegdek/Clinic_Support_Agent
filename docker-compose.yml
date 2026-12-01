@@ -12,6 +12,7 @@ services:
       # runs once, only when the data volume is empty
       - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
+      # healthcheck runs pg_isready every 5 seconds, so Docker knows when the database can actually accept connections.
       test:
         [
           "CMD-SHELL",
