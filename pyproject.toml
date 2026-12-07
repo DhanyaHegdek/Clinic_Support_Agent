@@ -1,0 +1,19 @@
+[project]
+name = "clinic-support-agent"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "dhanyashreemh", email = "dhanyashree@raakacloud.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "faker>=40.69.0",
+]
+
+[project.scripts]
+clinic-support-agent = "clinic_support_agent:main"
+
+[build-system]
+requires = ["uv_build>=0.12.10,<0.13.0"]
+build-backend = "uv_build"
