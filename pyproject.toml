@@ -9,6 +9,8 @@ authors = [
 requires-python = ">=3.14"
 dependencies = [
     "faker>=40.69.0",
+    "google-genai>=3.7.0",
+    "pypdf>=7.3.0",
 ]
 
 [project.scripts]
