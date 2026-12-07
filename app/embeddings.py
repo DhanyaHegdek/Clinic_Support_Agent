@@ -4,15 +4,10 @@ import os
 import time
 
 from google import genai
-try:
-    from google.genai import errors, types
-except ImportError as exc:
-    raise ImportError(
-        "The Google GenAI SDK is required. Install it with: pip install google-genai"
-    ) from exc
+from google.genai import errors, types
 
 MODEL = "gemini-embedding-001"
-DIM = 768  # must match vector(768) in db/init.sql
+DIM = 768  # must match vector(768) in db/init.sql r pgvector column is declared as vector(768), so every vector you insert has to be exactly 768 numbers or Postgres throws a tantrum
 
 _client = None
 
@@ -27,7 +22,7 @@ def _get_client():
     return _client
 
 
-def _normalize(vec):
+def _normalize(vec): #dimentinality reduction
     # Truncated embeddings are not unit length, so normalize them
     norm = math.sqrt(sum(x * x for x in vec)) or 1.0
     return [x / norm for x in vec]
