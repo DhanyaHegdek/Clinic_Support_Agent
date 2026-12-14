@@ -30,7 +30,8 @@
 import os
 import time
 from typing import Literal
-
+from pydantic import BaseModel, Field
+from .answer import answer_question
 import psycopg
 from fastapi import FastAPI, HTTPException, Query
 
@@ -78,3 +79,17 @@ def search_endpoint(
             for r in results
         ],
     }
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=2, max_length=1000)
+    conversation_id: str | None = None
+
+@app.post("/ask")
+def ask(req: AskRequest):
+    try:
+        result = answer_question(req.question, req.conversation_id)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"answer failed: {type(e).__name__}: {e}")
+    result.pop("retrieved_chunk_ids")
+    return result

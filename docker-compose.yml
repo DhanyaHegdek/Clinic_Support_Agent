@@ -29,6 +29,7 @@ services:
       db:
         condition: service_healthy
     volumes:
+    # Volume mounting for live reload and access to local files
       - ./app:/code/app   # live reload while developing
       - ./docs:/code/docs # PDFs to ingest
       - ./evals:/code/evals
