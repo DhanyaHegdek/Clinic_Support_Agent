@@ -27,3 +27,5 @@ Thumbs.db
 
 # Temporary files
 .pytest_cache/
+
+evals/results/
