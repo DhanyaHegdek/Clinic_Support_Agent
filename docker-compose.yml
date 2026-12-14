@@ -22,6 +22,7 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-agent}:${POSTGRES_PASSWORD:-agent_dev_pw}@db:5432/${POSTGRES_DB:-support_agent}
+      WATCHFILES_FORCE_POLLING: "true"
     ports:
       - "8000:8000"
     depends_on:
@@ -30,6 +31,7 @@ services:
     volumes:
       - ./app:/code/app   # live reload while developing
       - ./docs:/code/docs # PDFs to ingest
+      - ./evals:/code/evals
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 volumes:

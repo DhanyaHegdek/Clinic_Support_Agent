@@ -1,0 +1,16 @@
+{"q": "When can my family see someone in intensive care?", "pages": [3], "type": "paraphrase"}
+{"q": "How early must I tell you if I can't make my appointment?", "pages": [4], "type": "paraphrase"}
+{"q": "How much money do I have to leave with you before a planned stay?", "pages": [6], "type": "paraphrase"}
+{"q": "Can a parent sleep in the room with their sick child?", "pages": [3], "type": "paraphrase"}
+{"q": "At what time do I have to leave on the day I go home?", "pages": [5], "type": "paraphrase"}
+{"q": "Who do I contact if I am unhappy with the care I received?", "pages": [7], "type": "paraphrase"}
+{"q": "Will the chatbot decide my treatment?", "pages": [7], "type": "paraphrase"}
+{"q": "Where can I get my medicines after I am discharged?", "pages": [5, 8], "type": "paraphrase"}
+{"q": "What if I show up late for my slot?", "pages": [4], "type": "paraphrase"}
+{"q": "Which ward has the fewest beds?", "pages": [2], "type": "paraphrase"}
+{"q": "UPI", "pages": [6], "type": "exact"}
+{"q": "extension 108", "pages": [8], "type": "exact"}
+{"q": "Rs. 200 no-show fee", "pages": [4], "type": "exact"}
+{"q": "Wi-Fi", "pages": [8], "type": "exact"}
+{"q": "Rs. 9,000", "pages": [6], "type": "exact"}
+{"q": "feedback@samplehospital.test", "pages": [7], "type": "exact"}
