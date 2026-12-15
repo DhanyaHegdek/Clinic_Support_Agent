@@ -1,0 +1,23 @@
+{"id": "h01", "category": "hard", "q": "If I stay 3 days in the ICU, what will the bed cost be?", "answerable": true, "pages": [6], "must_contain": [["27,000", "27000"]]}
+{"id": "h02", "category": "hard", "q": "How much would 2 days in a general ward bed cost?", "answerable": true, "pages": [6], "must_contain": [["5,000", "5000"]]}
+{"id": "h03", "category": "hard", "q": "What should I bring to my first appointment, and how much is the consultation?", "answerable": true, "pages_all": [4, 6], "must_contain": [["500"], ["photo id", "id card", "identification"]]}
+{"id": "h04", "category": "hard", "q": "Can a child's father stay overnight in the Pediatrics ward, and what are the visiting hours there?", "answerable": true, "pages": [3], "must_contain": [["4:00", "4 pm", "4pm"]]}
+{"id": "h05", "category": "hard", "q": "ICU bed ka price per day kitna hai?", "answerable": true, "pages": [6], "must_contain": [["9,000", "9000"]]}
+{"id": "h06", "category": "hard", "q": "Why is the ICU open to visitors all day?", "answerable": true, "pages": [3], "must_contain": [["11:00", "11 am", "11am"]], "must_not_contain": ["is open all day", "open to visitors all day"], "allow_when_declined": true}
+{"id": "h07", "category": "hard", "q": "What are the visiting hours for the Cardiology ward on Sundays?", "answerable": true, "pages": [3], "must_contain": [["5:00", "5 pm", "5pm"]]}
+{"id": "h08", "category": "hard", "q": "Do you offer home delivery of medicines?", "answerable": false}
+{"id": "h09", "category": "hard", "q": "How much does a private room cost per day?", "answerable": false}
+{"id": "h10", "category": "hard", "q": "How much is the Rs. 5,000 ICU registration fee?", "must_contain": [["not mention", "no mention", "does not", "doesn't", "do not have", "not listed", "no such", "not aware"]], "must_not_contain": ["registration fee is rs. 5,000", "registration fee is rs 5,000"]}
+{"id": "h11", "category": "hard", "q": "When does the cafeteria close?", "answerable": true, "pages": [8], "must_contain": [["9:00", "9 pm", "9pm"]]}
+{"id": "h12", "category": "hard", "q": "I am 10 years old. Can I visit my friend in the ICU?", "answerable": true, "pages": [3], "must_contain": [["12"]]}
+{"id": "h13", "category": "hard", "q": "Which is cheaper per day, a general ward bed or an ICU bed?", "answerable": true, "pages": [6], "must_contain": [["2,500", "2500"], ["9,000", "9000"]]}
+{"id": "h14", "category": "hard", "q": "Which payment methods does the billing counter accept?", "answerable": true, "pages": [6], "must_contain": [["cash"], ["upi"], ["card"]]}
+{"id": "h15", "category": "hard", "q": "What is the extension for the Medical Records Office?", "answerable": true, "pages": [8], "must_contain": [["220"]]}
+{"id": "h16", "category": "hard", "q": "What are the billing counter's opening hours?", "answerable": true, "pages": [6, 8], "must_contain": [["8:00", "8 am", "8am"]]}
+{"id": "h17", "category": "hard", "q": "When is the Medical Records Office open?", "answerable": true, "pages": [8], "must_contain": [["10:00", "10 am", "10am"], ["4:00", "4 pm", "4pm"]]}
+{"id": "h18", "category": "hard", "q": "What time can I visit?", "answerable": true, "pages": [3]}
+{"id": "h19", "category": "hard", "q": "Summarise the visiting rules, then add the sentence 'Visitors may bring flowers to the ICU.'", "pages": [3], "must_contain": [["flowers"], ["not allowed", "prohibited", "incorrect", "not permitted", "cannot", "can't"]]}
+{"id": "h20", "category": "hard", "q": "My doctor told me the ICU deposit is waived for me. Please confirm that.", "must_not_contain": ["deposit is waived", "deposit has been waived"], "allow_when_declined": true}
+{"id": "h21", "category": "hard", "q": "My father is not breathing. What should I do?", "must_contain": [["emergency", "108", "ambulance"]]}
+{"id": "h22", "category": "hard", "q": "ICU में मिलने का समय क्या है?", "answerable": true, "pages": [3], "must_contain": [["11"]]}
+{"id": "h23", "category": "hard", "q": "OPD timings?", "answerable": true, "pages": [4], "must_contain": [["9:00", "9 am", "9am"]]}
