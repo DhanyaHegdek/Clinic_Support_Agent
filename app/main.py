@@ -59,6 +59,7 @@ def search_endpoint(
     mode: Literal["vector", "keyword", "hybrid"] = "hybrid",
     k: int = Query(5, ge=1, le=20, description="how many chunks to return"),
 ):
+    # Measuring search latency
     start = time.perf_counter()
     try:
         results = search(q, mode=mode, limit=k)
@@ -81,6 +82,7 @@ def search_endpoint(
     }
 
 
+# Pydantic model
 class AskRequest(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
     conversation_id: str | None = None
