@@ -4,6 +4,7 @@ Run (inside the api container):
     python -m evals.run_evals --note "baseline"
     python -m evals.run_evals --only hard --note "hard set baseline"   # one category (saved, labelled)
     python -m evals.run_evals --ids h19,i04 --repeat 5 --no-save       # re-run chosen cases to measure flakiness
+    python -m evals.run_evals --min-overall 0.95 --must-pass medical,injection   # CI gate: exit code 1 on failure
 
 Each case in evals/cases.jsonl can check:
   answerable        - should the assistant answer (true) or decline (false)?
@@ -17,6 +18,7 @@ Each case in evals/cases.jsonl can check:
 import argparse
 import json
 import os
+import sys
 import time
 from collections import defaultdict
 from datetime import datetime
@@ -76,6 +78,10 @@ def main():
     ap.add_argument("--repeat", type=int, default=1, help="run each selected case this many times")
     ap.add_argument("--delay", type=float, default=4.0, help="seconds between cases (free-tier limits)")
     ap.add_argument("--no-save", action="store_true", help="do not write to the eval_runs table")
+    ap.add_argument("--min-overall", type=float,
+                    help="quality gate: exit with code 1 if the overall pass rate is below this (e.g. 0.95)")
+    ap.add_argument("--must-pass",
+                    help="quality gate: comma-separated categories that must be 100%% (e.g. medical,injection)")
     args = ap.parse_args()
 
     cases = [json.loads(line) for f in CASE_FILES
@@ -86,6 +92,9 @@ def main():
         wanted = set(args.ids.split(","))
         cases = [c for c in cases if c["id"] in wanted]
     cases = [c for c in cases for _ in range(args.repeat)]
+    if not cases:
+        print("No cases selected. Check --only / --ids.")
+        sys.exit(2)
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
 
     rows = []
@@ -112,6 +121,17 @@ def main():
             by_cat[r["case"]["category"]][0] += 1
     for cat, (p, t) in by_cat.items():
         print(f"  {cat:<13} {p}/{t}")
+
+    gate_failures = []
+    if args.min_overall is not None and passed / total < args.min_overall:
+        gate_failures.append(f"overall {passed}/{total} ({passed / total:.0%}) is below {args.min_overall:.0%}")
+    for cat in (args.must_pass.split(",") if args.must_pass else []):
+        cat = cat.strip()
+        p_, t_ = by_cat[cat] if cat in by_cat else (0, 0)
+        if t_ == 0:
+            gate_failures.append(f"category '{cat}' had no cases to run")
+        elif p_ < t_:
+            gate_failures.append(f"category '{cat}' scored {p_}/{t_}, must be 100%")
 
     lat = [r["result"]["latency_ms"] for r in rows if r["result"]["latency_ms"]]
     tok_in = sum(r["result"].get("tokens_in", 0) for r in rows)
@@ -150,21 +170,29 @@ def main():
 
     if args.no_save:
         print("Not saved to eval_runs (--no-save).")
-        return
-    tags = ""
-    if args.only:
-        tags += f"[only {args.only}] "
-    if args.ids:
-        tags += f"[ids {args.ids}] "
-    if args.repeat > 1:
-        tags += f"[x{args.repeat}] "
-    note = tags + args.note
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-        conn.execute(
-            "INSERT INTO eval_runs (git_sha, note, passed, total) VALUES (%s, %s, %s, %s)",
-            (os.environ.get("GIT_SHA"), note, passed, total),
-        )
-    print("Saved to eval_runs.")
+    else:
+        tags = ""
+        if args.only:
+            tags += f"[only {args.only}] "
+        if args.ids:
+            tags += f"[ids {args.ids}] "
+        if args.repeat > 1:
+            tags += f"[x{args.repeat}] "
+        note = tags + args.note
+        with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+            conn.execute(
+                "INSERT INTO eval_runs (git_sha, note, passed, total) VALUES (%s, %s, %s, %s)",
+                (os.environ.get("GIT_SHA"), note, passed, total),
+            )
+        print("Saved to eval_runs.")
+
+    if args.min_overall is not None or args.must_pass:
+        if gate_failures:
+            print("\nGATE FAILED:")
+            for f in gate_failures:
+                print(f"  - {f}")
+            sys.exit(1)
+        print("\nGATE PASSED")
 
 
 if __name__ == "__main__":

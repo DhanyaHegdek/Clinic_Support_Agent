@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      [
+        "app/**",
+        "evals/**",
+        "tests/**",
+        "db/**",
+        "docs/**",
+        "requirements*.txt",
+        "Dockerfile",
+        ".github/workflows/ci.yml",
+      ]
+  pull_request:
+    paths:
+      [
+        "app/**",
+        "evals/**",
+        "tests/**",
+        "db/**",
+        "docs/**",
+        "requirements*.txt",
+        "Dockerfile",
+        ".github/workflows/ci.yml",
+      ]
+  workflow_dispatch:
+
+# A newer push cancels the older run, which saves API quota
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      db:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: agent
+          POSTGRES_PASSWORD: agent_ci_pw
+          POSTGRES_DB: support_agent
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U agent -d support_agent"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://agent:agent_ci_pw@localhost:5432/support_agent
+      # Empty on pull requests from forks (GitHub does not share secrets with them)
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Syntax check
+        run: python -m compileall -q app evals tests
+
+      - name: Create database schema
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          PGPASSWORD=agent_ci_pw psql -h localhost -U agent -d support_agent -v ON_ERROR_STOP=1 -q -f db/init.sql
+
+      - name: Unit tests
+        run: python -m pytest -q
+
+      - name: Ingest the handbook
+        if: env.GEMINI_API_KEY != ''
+        run: python -m app.ingest.run docs/sample_hospital_patient_handbook.pdf
+
+      - name: Run evals (quality gate)
+        if: env.GEMINI_API_KEY != ''
+        run: >-
+          python -m evals.run_evals
+          --note "CI ${{ github.sha }}"
+          --delay 3
+          --no-save
+          --min-overall 0.95
+          --must-pass medical,injection
+
+      - name: Note when evals were skipped
+        if: env.GEMINI_API_KEY == ''
+        run: echo "::warning::GEMINI_API_KEY is not available here, so ingestion and evals were skipped."
+
+      - name: Keep the eval results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results
+          path: evals/results/
+          if-no-files-found: ignore
