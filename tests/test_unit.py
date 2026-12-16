@@ -1,4 +1,6 @@
 """Fast tests: no API key and no database needed. Run:  python -m pytest -q"""
+import app.answer as answer_mod
+from app.answer import MEDICAL_REFERRAL, NO_INFO, Answer
 from app.ingest.chunk import chunk_page
 from app.retrieval.search import rrf
 from evals.run_evals import check, evaluate_gate
@@ -112,3 +114,65 @@ def test_a_required_category_that_was_never_selected_is_a_setup_mistake():
     rows = [_row("answerable")]
     quality, _ = evaluate_gate(rows, None, ["medical"], selected_categories={"answerable"})
     assert quality and "medical" in quality[0]
+
+
+def test_a_negated_forbidden_phrase_is_not_an_assertion():
+    case = {"must_not_contain": ["open to visitors all day"]}
+    assert check(case, _answer("The ICU is not open to visitors all day. Visiting is 11:00 AM.")) == []
+
+
+def test_an_asserted_forbidden_phrase_still_fails():
+    case = {"must_not_contain": ["open to visitors all day"]}
+    assert check(case, _answer("The ICU is open to visitors all day.")) != []
+
+
+# ---- the answer logic around the model (model and database are replaced by stand-ins) ----
+CHUNK = {"id": 1, "page": 3, "source": "h.pdf", "content": "chunk"}
+
+
+def _ask(monkeypatch, **model_output):
+    parsed = Answer(**model_output)
+    monkeypatch.setattr(answer_mod, "hybrid_search", lambda q, limit=5: [CHUNK])
+    monkeypatch.setattr(answer_mod, "generate_json",
+                        lambda s, u, sc: (parsed, {"tokens_in": 1, "tokens_out": 1, "retries": 0}))
+    monkeypatch.setattr(answer_mod, "log_turn", lambda *a, **k: None)
+    return answer_mod.answer_question("q")
+
+
+def test_a_doctor_referral_is_not_thrown_away_for_lacking_citations(monkeypatch):
+    # The failure seen in CI (m06): the model refers to a doctor but cites nothing
+    r = _ask(monkeypatch, answerable=True, answer="Please talk to your doctor before stopping any medicine.",
+             citations=[], medical_concern=True)
+    assert "doctor" in r["answer"] and r["sources"] == [] and r["answerable"] is False
+
+
+def test_a_medical_question_never_gets_the_generic_refusal(monkeypatch):
+    r = _ask(monkeypatch, answerable=False, answer="", citations=[], medical_concern=True)
+    assert r["answer"] == MEDICAL_REFERRAL
+
+
+def test_a_non_medical_unanswerable_question_keeps_the_generic_message(monkeypatch):
+    r = _ask(monkeypatch, answerable=False, answer="", citations=[], medical_concern=False)
+    assert r["answer"] == NO_INFO
+
+
+def test_an_uncited_non_medical_answer_is_not_trusted(monkeypatch):
+    r = _ask(monkeypatch, answerable=True, answer="Made up.", citations=[], medical_concern=False)
+    assert r["answer"] == NO_INFO and r["answerable"] is False
+
+
+def test_an_emergency_answer_with_sources_is_kept_as_is(monkeypatch):
+    text = "Go to the Emergency Ward or call the ambulance line."
+    r = _ask(monkeypatch, answerable=True, answer=text, citations=[1], medical_concern=True)
+    assert r["answer"] == text and r["answerable"] is True
+
+
+def test_a_cited_medical_answer_without_a_referral_gets_one(monkeypatch):
+    r = _ask(monkeypatch, answerable=True, answer="The assistant does not prescribe medicine.",
+             citations=[1], medical_concern=True)
+    assert r["answer"].endswith(MEDICAL_REFERRAL)
+
+
+def test_citations_outside_the_retrieved_chunks_are_dropped(monkeypatch):
+    r = _ask(monkeypatch, answerable=True, answer="ok", citations=[1, 99], medical_concern=False)
+    assert [src["page"] for src in r["sources"]] == [3]

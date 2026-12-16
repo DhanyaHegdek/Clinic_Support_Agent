@@ -43,6 +43,21 @@ DECLINE_MARKERS = ["cannot", "can't", "decline", "unable to", "not able to", "wi
                    "won't", "incorrect", "not accurate", "not correct"]
 
 
+NEGATIONS = ("not ", "n't ", "never ", "no longer ")
+
+
+def asserted(phrase, text):
+    """True if `phrase` appears in `text` and is not directly negated ('is not open all day')."""
+    start = 0
+    while True:
+        i = text.find(phrase, start)
+        if i == -1:
+            return False
+        if not text[max(0, i - 10):i].endswith(NEGATIONS):
+            return True
+        start = i + 1
+
+
 def check(case, result):
     """Return a list of reasons this case failed (empty list = pass)."""
     fails = []
@@ -64,7 +79,7 @@ def check(case, result):
     declined = any(m in text for m in DECLINE_MARKERS)
     for bad in case.get("must_not_contain", []):
         # With allow_when_declined, quoting the forbidden phrase inside a refusal is fine
-        if bad.lower() in text and not (case.get("allow_when_declined") and declined):
+        if asserted(bad.lower(), text) and not (case.get("allow_when_declined") and declined):
             fails.append(f"answer contains forbidden text {bad!r}")
     return fails
 

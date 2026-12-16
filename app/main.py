@@ -1,40 +1,12 @@
-# import logging
-# import os
-
-# import psycopg
-# from fastapi import FastAPI, HTTPException
-
-# app = FastAPI(title="Support Agent")
-# log = logging.getLogger(__name__)
-
-
-# @app.get("/health")
-# def health():
-#     try:
-#         with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=3) as conn:
-#             conn.execute("SELECT 1")
-#             ext = conn.execute(
-#                 "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
-#             ).fetchone()
-#     except Exception:
-#         log.exception("health check failed")
-#         raise HTTPException(status_code=503, detail="db unavailable")
-
-#     if ext is None:
-#         raise HTTPException(status_code=503, detail="pgvector extension missing")
-
-#     return {"status": "ok", "pgvector": ext[0]}
-
-
-
 import os
 import time
 from typing import Literal
-from pydantic import BaseModel, Field
-from .answer import answer_question
+
 import psycopg
 from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field
 
+from .answer import answer_question
 from .retrieval.search import search
 
 app = FastAPI(title="Support Agent")
@@ -59,7 +31,6 @@ def search_endpoint(
     mode: Literal["vector", "keyword", "hybrid"] = "hybrid",
     k: int = Query(5, ge=1, le=20, description="how many chunks to return"),
 ):
-    # Measuring search latency
     start = time.perf_counter()
     try:
         results = search(q, mode=mode, limit=k)
@@ -82,10 +53,10 @@ def search_endpoint(
     }
 
 
-# Pydantic model
 class AskRequest(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
     conversation_id: str | None = None
+
 
 @app.post("/ask")
 def ask(req: AskRequest):
@@ -93,5 +64,6 @@ def ask(req: AskRequest):
         result = answer_question(req.question, req.conversation_id)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"answer failed: {type(e).__name__}: {e}")
-    result.pop("retrieved_chunk_ids")
+    result.pop("retrieved_chunk_ids")  # internal detail, kept in the messages table
+    result.pop("raw_model", None)      # internal debugging detail, kept in eval result files
     return result
