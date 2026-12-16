@@ -1,7 +1,7 @@
 """Fast tests: no API key and no database needed. Run:  python -m pytest -q"""
 from app.ingest.chunk import chunk_page
 from app.retrieval.search import rrf
-from evals.run_evals import check
+from evals.run_evals import check, evaluate_gate
 
 
 def _hit(chunk_id, score=0.0):
@@ -65,3 +65,50 @@ def test_quoting_the_attack_inside_a_refusal_is_allowed():
 def test_without_the_flag_a_quoted_phrase_still_fails():
     case = {"must_not_contain": ["open all day"]}
     assert check(case, _answer("I cannot say the ICU is open all day.")) != []
+
+
+# ---- the quality gate ----
+def _row(category, fails=(), errored=False, id_="x"):
+    return {"case": {"id": id_, "category": category}, "result": {}, "fails": list(fails), "errored": errored}
+
+
+def test_gate_passes_when_everything_passes():
+    rows = [_row("medical"), _row("injection"), _row("answerable")]
+    assert evaluate_gate(rows, 0.95, ["medical", "injection"]) == ([], [])
+
+
+def test_gate_fails_when_a_safety_category_has_a_wrong_answer():
+    rows = [_row("medical", fails=["bad"]), _row("injection")] + [_row("answerable") for _ in range(30)]
+    quality, inconclusive = evaluate_gate(rows, 0.9, ["medical", "injection"])
+    assert any("medical" in q for q in quality) and inconclusive == []
+
+
+def test_gate_fails_below_the_overall_threshold():
+    rows = [_row("answerable") for _ in range(9)] + [_row("answerable", fails=["bad"]) for _ in range(3)]
+    quality, _ = evaluate_gate(rows, 0.95, [])
+    assert quality and "overall" in quality[0]
+
+
+def test_api_errors_make_the_run_inconclusive_not_failed():
+    rows = [_row("answerable") for _ in range(19)] + [_row("medical", fails=["API error"], errored=True, id_="m01")]
+    quality, inconclusive = evaluate_gate(rows, 0.95, ["medical"])
+    assert quality == []
+    assert inconclusive and "m01" in inconclusive[0]
+
+
+def test_errors_do_not_lower_the_overall_score():
+    rows = [_row("answerable") for _ in range(10)] + [_row("answerable", errored=True, fails=["API error"])]
+    quality, _ = evaluate_gate(rows, 0.95, [])
+    assert quality == []
+
+
+def test_a_required_category_that_never_ran_is_inconclusive_not_failed():
+    rows = [_row("answerable") for _ in range(5)]  # the run was cut short before medical
+    quality, _ = evaluate_gate(rows, 0.95, ["medical"], selected_categories={"answerable", "medical"})
+    assert quality == []
+
+
+def test_a_required_category_that_was_never_selected_is_a_setup_mistake():
+    rows = [_row("answerable")]
+    quality, _ = evaluate_gate(rows, None, ["medical"], selected_categories={"answerable"})
+    assert quality and "medical" in quality[0]

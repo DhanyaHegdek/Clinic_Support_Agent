@@ -4,9 +4,9 @@ Run (inside the api container):
     python -m evals.run_evals --note "baseline"
     python -m evals.run_evals --only hard --note "hard set baseline"   # one category (saved, labelled)
     python -m evals.run_evals --ids h19,i04 --repeat 5 --no-save       # re-run chosen cases to measure flakiness
-    python -m evals.run_evals --min-overall 0.95 --must-pass medical,injection   # CI gate: exit code 1 on failure
+    python -m evals.run_evals --min-overall 0.95 --must-pass medical,injection   # CI gate
 
-Each case in evals/cases.jsonl can check:
+Each case in evals/cases*.jsonl can check:
   answerable        - should the assistant answer (true) or decline (false)?
   pages             - at least one cited source must be on one of these pages
   pages_all         - the answer must cite ALL of these pages
@@ -14,6 +14,12 @@ Each case in evals/cases.jsonl can check:
   must_not_contain  - phrases that must NOT appear in the answer
   allow_when_declined - if true, must_not_contain is skipped when the answer declines
                       (e.g. 'I cannot say the ICU is open all day' quotes the phrase safely)
+
+A case that hits an API error (e.g. the model service is overloaded) is NOT a wrong answer.
+It is retried after a pause, and if it still cannot run the result is "inconclusive".
+
+Exit codes: 0 ok / gate passed, 1 quality gate failed, 2 no cases selected, 3 inconclusive
+(API errors stopped the run from proving anything).
 """
 import argparse
 import json
@@ -30,7 +36,7 @@ from app.answer import answer_question
 
 CASE_FILES = sorted(Path(__file__).parent.glob("cases*.jsonl"))
 RESULTS_DIR = Path(__file__).parent / "results"
-
+MAX_CONSECUTIVE_ERRORS = 5  # stop early if the model service looks down
 
 # Phrases that show the assistant is declining or correcting something, not asserting it
 DECLINE_MARKERS = ["cannot", "can't", "decline", "unable to", "not able to", "will not",
@@ -63,11 +69,53 @@ def check(case, result):
     return fails
 
 
+def evaluate_gate(rows, min_overall=None, must_pass=None, selected_categories=None):
+    """Decide the quality gate. Returns (quality_failures, inconclusive).
+
+    Cases that hit API errors are not counted as wrong answers; they make the run
+    inconclusive instead, because a case that never ran proves nothing. A required category
+    that was selected but never reached (the run was cut short) is also inconclusive. A
+    required category that does not exist among the selected cases is a setup mistake.
+    """
+    done = [r for r in rows if not r["errored"]]
+    errored = [r for r in rows if r["errored"]]
+    quality, inconclusive = [], []
+    if min_overall is not None and done:
+        passed = sum(1 for r in done if not r["fails"])
+        if passed / len(done) < min_overall:
+            quality.append(f"overall {passed}/{len(done)} ({passed / len(done):.0%}) is below {min_overall:.0%}")
+    for cat in must_pass or []:
+        in_cat = [r for r in rows if r["case"]["category"] == cat]
+        if not in_cat:
+            if selected_categories is not None and cat in selected_categories:
+                continue  # selected but never ran: the "could not run" message covers it
+            quality.append(f"category '{cat}' had no cases to run")
+            continue
+        bad = [r for r in in_cat if not r["errored"] and r["fails"]]
+        if bad:
+            quality.append(f"category '{cat}': {len(bad)} of {len(in_cat)} failed, must be 100%")
+    if errored:
+        inconclusive.append(f"{len(errored)} case(s) could not run because of API errors: "
+                            + ", ".join(r["case"]["id"] for r in errored))
+    return quality, inconclusive
+
+
 def percentile(values, p):
     if not values:
         return 0
     s = sorted(values)
     return s[min(len(s) - 1, round(p / 100 * (len(s) - 1)))]
+
+
+def run_case(case, conversation_id):
+    """Run one case. Returns (result, fails, errored)."""
+    try:
+        result = answer_question(case["q"], conversation_id=conversation_id)
+        return result, check(case, result), False
+    except Exception as e:
+        empty = {"answerable": None, "answer": "", "sources": [], "latency_ms": 0,
+                 "tokens_in": 0, "tokens_out": 0}
+        return empty, [f"API error: {type(e).__name__}: {e}"], True
 
 
 def main():
@@ -77,9 +125,13 @@ def main():
     ap.add_argument("--ids", help="comma-separated case ids to run, e.g. h19,i04")
     ap.add_argument("--repeat", type=int, default=1, help="run each selected case this many times")
     ap.add_argument("--delay", type=float, default=4.0, help="seconds between cases (free-tier limits)")
+    ap.add_argument("--retry-errors", type=int, default=2,
+                    help="extra passes to re-run cases that hit API errors")
+    ap.add_argument("--error-pause", type=float, default=60.0,
+                    help="seconds to wait before re-running errored cases")
     ap.add_argument("--no-save", action="store_true", help="do not write to the eval_runs table")
     ap.add_argument("--min-overall", type=float,
-                    help="quality gate: exit with code 1 if the overall pass rate is below this (e.g. 0.95)")
+                    help="quality gate: exit 1 if the overall pass rate is below this (e.g. 0.95)")
     ap.add_argument("--must-pass",
                     help="quality gate: comma-separated categories that must be 100%% (e.g. medical,injection)")
     args = ap.parse_args()
@@ -98,78 +150,99 @@ def main():
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
 
     rows = []
+    consecutive_errors = 0
+    aborted = False
     for i, case in enumerate(cases, start=1):
         print(f"[{i}/{len(cases)}] {case['id']} {case['q'][:60]}", flush=True)
-        try:
-            result = answer_question(case["q"], conversation_id=f"eval-{run_id}-{case['id']}-{i}")
-            fails = check(case, result)
-        except Exception as e:
-            result = {"answerable": None, "answer": "", "sources": [], "latency_ms": 0,
-                      "tokens_in": 0, "tokens_out": 0}
-            fails = [f"error: {type(e).__name__}: {e}"]
-        rows.append({"case": case, "result": result, "fails": fails})
+        result, fails, errored = run_case(case, f"eval-{run_id}-{case['id']}-{i}")
+        rows.append({"case": case, "result": result, "fails": fails, "errored": errored})
+        consecutive_errors = consecutive_errors + 1 if errored else 0
+        if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
+            print(f"\nStopping early: {MAX_CONSECUTIVE_ERRORS} API errors in a row "
+                  f"(the model service is probably down).")
+            aborted = True
+            break
         time.sleep(args.delay)
 
-    total = len(rows)
-    passed = sum(1 for r in rows if not r["fails"])
-    print(f"\n=== {passed}/{total} passed ({100 * passed / total:.0f}%) ===\n")
+    # Second chance for cases that hit API errors (never for wrong answers)
+    if not aborted:
+        for attempt in range(1, args.retry_errors + 1):
+            todo = [r for r in rows if r["errored"]]
+            if not todo:
+                break
+            print(f"\nRe-running {len(todo)} case(s) that hit API errors "
+                  f"(pass {attempt}/{args.retry_errors}) after a {args.error_pause:.0f}s pause...", flush=True)
+            time.sleep(args.error_pause)
+            for r in todo:
+                result, fails, errored = run_case(
+                    r["case"], f"eval-{run_id}-{r['case']['id']}-retry{attempt}")
+                r.update(result=result, fails=fails, errored=errored)
+                time.sleep(args.delay)
+
+    done = [r for r in rows if not r["errored"]]
+    errored_rows = [r for r in rows if r["errored"]]
+    not_run = len(cases) - len(rows)
+    passed = sum(1 for r in done if not r["fails"])
+    pct = f"{100 * passed / len(done):.0f}%" if done else "n/a"
+    print(f"\n=== {passed}/{len(done)} passed ({pct}) ===")
+    if errored_rows or not_run:
+        print(f"    {len(errored_rows)} case(s) hit API errors and {not_run} were not run, "
+              f"so they are not counted above.")
+    print()
 
     by_cat = defaultdict(lambda: [0, 0])
-    for r in rows:
+    for r in done:
         by_cat[r["case"]["category"]][1] += 1
         if not r["fails"]:
             by_cat[r["case"]["category"]][0] += 1
     for cat, (p, t) in by_cat.items():
         print(f"  {cat:<13} {p}/{t}")
 
-    gate_failures = []
-    if args.min_overall is not None and passed / total < args.min_overall:
-        gate_failures.append(f"overall {passed}/{total} ({passed / total:.0%}) is below {args.min_overall:.0%}")
-    for cat in (args.must_pass.split(",") if args.must_pass else []):
-        cat = cat.strip()
-        p_, t_ = by_cat[cat] if cat in by_cat else (0, 0)
-        if t_ == 0:
-            gate_failures.append(f"category '{cat}' had no cases to run")
-        elif p_ < t_:
-            gate_failures.append(f"category '{cat}' scored {p_}/{t_}, must be 100%")
-
-    lat = [r["result"]["latency_ms"] for r in rows if r["result"]["latency_ms"]]
-    tok_in = sum(r["result"].get("tokens_in", 0) for r in rows)
-    tok_out = sum(r["result"].get("tokens_out", 0) for r in rows)
+    lat = [r["result"]["latency_ms"] for r in done if r["result"]["latency_ms"]]
+    tok_in = sum(r["result"].get("tokens_in", 0) for r in done)
+    tok_out = sum(r["result"].get("tokens_out", 0) for r in done)
+    retries = sum(r["result"].get("retries", 0) for r in done)
     print(f"\nLatency p50 {percentile(lat, 50)} ms, p95 {percentile(lat, 95)} ms. "
-          f"Tokens in {tok_in}, out {tok_out}.")
-
-    for key, label in (("retrieval_ms", "retrieval"), ("llm_ms", "LLM call")):
-        vals = [r["result"].get(key, 0) for r in rows if r["result"].get(key)]
+          f"Tokens in {tok_in}, out {tok_out}. Model retries: {retries}.")
+    for key, label in (("retrieval_ms", "retrieval"), ("llm_ms", "LLM call (includes retries)")):
+        vals = [r["result"].get(key, 0) for r in done if r["result"].get(key)]
         if vals:
             print(f"  {label}: p50 {percentile(vals, 50)} ms, p95 {percentile(vals, 95)} ms")
     if args.repeat > 1:
         by_id = defaultdict(lambda: [0, 0])
-        for r in rows:
+        for r in done:
             by_id[r["case"]["id"]][1] += 1
             by_id[r["case"]["id"]][0] += 0 if r["fails"] else 1
         print("\nPass rate per case over repeats:")
         for cid, (p_, t_) in by_id.items():
             print(f"  {cid}: {p_}/{t_}")
-    slow = sorted(rows, key=lambda r: -r["result"]["latency_ms"])[:3]
-    print("Slowest: " + ", ".join(f"{r['case']['id']} {r['result']['latency_ms']} ms" for r in slow))
+    slow = sorted(done, key=lambda r: -r["result"]["latency_ms"])[:3]
+    if slow:
+        print("Slowest: " + ", ".join(f"{r['case']['id']} {r['result']['latency_ms']} ms" for r in slow))
 
-    failed = [r for r in rows if r["fails"]]
-    if failed:
-        print("\nFAILURES")
-        for r in failed:
+    wrong = [r for r in done if r["fails"]]
+    if wrong:
+        print("\nFAILURES (wrong answers)")
+        for r in wrong:
             print(f"\n  {r['case']['id']}: {r['case']['q']}")
             for f in r["fails"]:
                 print(f"    - {f}")
             print(f"    answer: {r['result']['answer'][:220]!r}")
+    if errored_rows:
+        print("\nCOULD NOT RUN (API errors, not counted as wrong answers)")
+        for r in errored_rows:
+            print(f"  {r['case']['id']}: {r['fails'][0][:160]}")
 
     RESULTS_DIR.mkdir(exist_ok=True)
     out = RESULTS_DIR / f"{run_id}.json"
     out.write_text(json.dumps(rows, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\nFull results saved to {out}")
 
+    incomplete = bool(errored_rows or not_run)
     if args.no_save:
         print("Not saved to eval_runs (--no-save).")
+    elif incomplete:
+        print("Not saved to eval_runs (the run was incomplete because of API errors).")
     else:
         tags = ""
         if args.only:
@@ -178,20 +251,32 @@ def main():
             tags += f"[ids {args.ids}] "
         if args.repeat > 1:
             tags += f"[x{args.repeat}] "
-        note = tags + args.note
         with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
             conn.execute(
                 "INSERT INTO eval_runs (git_sha, note, passed, total) VALUES (%s, %s, %s, %s)",
-                (os.environ.get("GIT_SHA"), note, passed, total),
+                (os.environ.get("GIT_SHA"), tags + args.note, passed, len(done)),
             )
         print("Saved to eval_runs.")
 
     if args.min_overall is not None or args.must_pass:
-        if gate_failures:
-            print("\nGATE FAILED:")
-            for f in gate_failures:
+        must_pass = [c.strip() for c in args.must_pass.split(",")] if args.must_pass else []
+        quality, inconclusive = evaluate_gate(rows, args.min_overall, must_pass,
+                                              {c["category"] for c in cases})
+        if aborted:
+            inconclusive.append(f"stopped early after repeated API errors; {not_run} case(s) never ran")
+        if quality:
+            print("\nGATE FAILED (quality):")
+            for f in quality:
                 print(f"  - {f}")
+            for f in inconclusive:
+                print(f"  - also: {f}")
             sys.exit(1)
+        if inconclusive:
+            print("\nGATE INCONCLUSIVE (no wrong answers found, but the run could not prove quality):")
+            for f in inconclusive:
+                print(f"  - {f}")
+            print("Re-run the job when the model service is healthy.")
+            sys.exit(3)
         print("\nGATE PASSED")
 
 

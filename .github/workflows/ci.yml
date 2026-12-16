@@ -57,6 +57,7 @@ jobs:
       # Empty on pull requests from forks (GitHub does not share secrets with them)
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+      GEMINI_RETRIES: "7" # the model service sometimes returns 503 "high demand"
 
     steps:
       - uses: actions/checkout@v4

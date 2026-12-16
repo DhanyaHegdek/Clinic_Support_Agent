@@ -7,7 +7,7 @@ from google import genai
 from google.genai import errors, types
 
 MODEL = "gemini-embedding-001"
-DIM = 768  # must match vector(768) in db/init.sql r pgvector column is declared as vector(768), so every vector you insert has to be exactly 768 numbers or Postgres throws a tantrum
+DIM = 768  # must match vector(768) in db/init.sql
 
 _client = None
 
@@ -22,18 +22,19 @@ def _get_client():
     return _client
 
 
-def _normalize(vec): #dimentinality reduction
+def _normalize(vec):
     # Truncated embeddings are not unit length, so normalize them
     norm = math.sqrt(sum(x * x for x in vec)) or 1.0
     return [x / norm for x in vec]
 
 
-def embed(texts, task_type="RETRIEVAL_DOCUMENT", batch_size=20, retries=5):
+def embed(texts, task_type="RETRIEVAL_DOCUMENT", batch_size=20, retries=None):
     """Return one 768-number vector per text.
 
     Use task_type="RETRIEVAL_DOCUMENT" for stored chunks and
     "RETRIEVAL_QUERY" for the user's question.
     """
+    retries = retries or int(os.environ.get("GEMINI_RETRIES", "5"))
     vectors = []
     for i in range(0, len(texts), batch_size):
         batch = texts[i:i + batch_size]
@@ -49,7 +50,7 @@ def embed(texts, task_type="RETRIEVAL_DOCUMENT", batch_size=20, retries=5):
             except errors.APIError as e:
                 # Retry only rate limits and temporary server errors
                 if e.code in (429, 500, 503) and attempt < retries - 1:
-                    wait = 2 ** attempt * 3
+                    wait = min(3 * 2 ** attempt, 30)
                     print(f"  API busy (code {e.code}); retrying in {wait}s")
                     time.sleep(wait)
                 else:
