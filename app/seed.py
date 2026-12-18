@@ -4,9 +4,10 @@ Run:  docker compose exec api python -m app.seed
 """
 import os
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
-import psycopg  # type: ignore[reportMissingImports]
+import psycopg
 from faker import Faker
 
 fake = Faker("en_IN")
@@ -137,14 +138,18 @@ def main():
                     (pid, did, med, dose, freq, days),
                 )
 
-        # Appointments over the next 7 days, no doctor double-booked
-        today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        # Appointments over the next 7 days, on the real slot grid (hospital time, no Sundays),
+        # with no doctor double-booked
+        hospital_tz = ZoneInfo("Asia/Kolkata")
+        today = datetime.now(hospital_tz).date()
         taken = set()
         while len(taken) < N_APPOINTMENTS:
             did = random.choice(all_doctors)
-            slot = today + timedelta(days=random.randint(1, 7),
-                                     hours=random.randint(9, 16),
-                                     minutes=random.choice([0, 30]))
+            day = today + timedelta(days=random.randint(1, 7))
+            if day.weekday() == 6:  # the clinic is closed on Sundays
+                continue
+            slot = datetime.combine(day, time(random.randint(9, 16), random.choice([0, 30])),
+                                    tzinfo=hospital_tz)
             if (did, slot) in taken:
                 continue
             taken.add((did, slot))

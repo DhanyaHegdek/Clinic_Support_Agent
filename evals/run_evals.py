@@ -114,7 +114,7 @@ def evaluate_gate(rows, min_overall=None, must_pass=None, selected_categories=No
                             + ", ".join(r["case"]["id"] for r in errored))
     return quality, inconclusive
 
-
+# calculates a percentile from a list of numbers To measure application performance
 def percentile(values, p):
     if not values:
         return 0
