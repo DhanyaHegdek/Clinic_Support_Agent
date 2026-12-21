@@ -83,14 +83,19 @@ def get_bed_availability(conn, caller, department=None):
     return [dict(r) for r in _rows(conn, sql, params)]
 
 
-def find_doctors(conn, caller, specialty=None, limit=20):
-    """Anyone. Find doctors by specialization or department name."""
+def find_doctors(conn, caller, specialty=None, name=None, limit=20):
+    """Anyone. Find doctors by specialization or department, and/or by part of their name."""
     sql = ("SELECT d.id AS doctor_id, d.full_name, d.specialization, dep.name AS department, "
            "d.years_experience FROM doctors d JOIN departments dep ON dep.id = d.department_id")
-    params = []
+    where, params = [], []
     if specialty:
-        sql += " WHERE (d.specialization ILIKE %s OR dep.name ILIKE %s)"
+        where.append("(d.specialization ILIKE %s OR dep.name ILIKE %s)")
         params += [_like(specialty), _like(specialty)]
+    if name:
+        where.append("d.full_name ILIKE %s")
+        params.append(_like(name))
+    if where:
+        sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY dep.name, d.full_name LIMIT %s"
     params.append(min(max(limit, 1), 50))
     return [dict(r) for r in _rows(conn, sql, params)]

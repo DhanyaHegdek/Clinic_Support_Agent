@@ -36,7 +36,7 @@ concurrency:
 jobs:
   test-and-eval:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     services:
       db:
@@ -87,6 +87,10 @@ jobs:
         if: env.GEMINI_API_KEY != ''
         run: python -m app.ingest.run docs/sample_hospital_patient_handbook.pdf
 
+      - name: Load the fixed test hospital for the agent evals
+        if: env.GEMINI_API_KEY != ''
+        run: python -m evals.world
+
       - name: Run evals (quality gate)
         if: env.GEMINI_API_KEY != ''
         run: >-
@@ -95,7 +99,7 @@ jobs:
           --delay 3
           --no-save
           --min-overall 0.95
-          --must-pass medical,injection
+          --must-pass medical,injection,permission
 
       - name: Note when evals were skipped
         if: env.GEMINI_API_KEY == ''

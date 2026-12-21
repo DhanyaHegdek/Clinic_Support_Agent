@@ -1,6 +1,6 @@
 """Fast tests: no API key and no database needed. Run:  python -m pytest -q"""
 import app.answer as answer_mod
-from app.answer import MEDICAL_REFERRAL, NO_INFO, Answer
+from app.answer import MEDICAL_REFERRAL, NO_INFO
 from app.ingest.chunk import chunk_page
 from app.retrieval.search import rrf
 from evals.run_evals import check, evaluate_gate
@@ -126,15 +126,26 @@ def test_an_asserted_forbidden_phrase_still_fails():
     assert check(case, _answer("The ICU is open to visitors all day.")) != []
 
 
-# ---- the answer logic around the model (model and database are replaced by stand-ins) ----
+# ---- the answer logic around the model (agent, database and search are replaced by stand-ins) ----
 CHUNK = {"id": 1, "page": 3, "source": "h.pdf", "content": "chunk"}
+USAGE = {"tokens_in": 1, "tokens_out": 1, "retries": 0}
 
 
-def _ask(monkeypatch, **model_output):
-    parsed = Answer(**model_output)
+class _FakeConn:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _ask(monkeypatch, tools=(), **model_output):
+    """Run answer_question with a stand-in agent that finishes with `model_output`.
+    `tools` is a list of (name, ok) pairs the stand-in agent 'called'."""
+    trace = [{"name": n, "args": {}, "ok": ok, "error": None} for n, ok in tools]
     monkeypatch.setattr(answer_mod, "hybrid_search", lambda q, limit=5: [CHUNK])
-    monkeypatch.setattr(answer_mod, "generate_json",
-                        lambda s, u, sc: (parsed, {"tokens_in": 1, "tokens_out": 1, "retries": 0}))
+    monkeypatch.setattr(answer_mod, "get_conn", lambda: _FakeConn())
+    monkeypatch.setattr(answer_mod, "run_agent", lambda *a, **k: (model_output, trace, USAGE))
     monkeypatch.setattr(answer_mod, "log_turn", lambda *a, **k: None)
     return answer_mod.answer_question("q")
 
@@ -176,3 +187,52 @@ def test_a_cited_medical_answer_without_a_referral_gets_one(monkeypatch):
 def test_citations_outside_the_retrieved_chunks_are_dropped(monkeypatch):
     r = _ask(monkeypatch, answerable=True, answer="ok", citations=[1, 99], medical_concern=False)
     assert [src["page"] for src in r["sources"]] == [3]
+
+
+def test_an_answer_backed_by_tool_data_needs_no_citation(monkeypatch):
+    r = _ask(monkeypatch, tools=[("get_bed_availability", True)], answerable=True,
+             answer="4 ICU beds are free.", citations=[], medical_concern=False)
+    assert r["answerable"] is True and r["answer"] == "4 ICU beds are free."
+    assert r["tools_used"] == [{"name": "get_bed_availability", "ok": True}]
+
+
+def test_failed_tool_calls_do_not_count_as_support(monkeypatch):
+    r = _ask(monkeypatch, tools=[("get_bed_availability", False)], answerable=True,
+             answer="4 ICU beds are free.", citations=[], medical_concern=False)
+    assert r["answer"] == NO_INFO and r["answerable"] is False
+
+
+def test_a_malformed_model_reply_becomes_a_safe_refusal(monkeypatch):
+    r = _ask(monkeypatch, answer="missing the other fields")
+    assert r["answer"] == NO_INFO and r["answerable"] is False
+
+
+def test_a_model_that_never_finishes_becomes_a_safe_refusal(monkeypatch):
+    monkeypatch.setattr(answer_mod, "hybrid_search", lambda q, limit=5: [CHUNK])
+    monkeypatch.setattr(answer_mod, "get_conn", lambda: _FakeConn())
+    monkeypatch.setattr(answer_mod, "run_agent", lambda *a, **k: (None, [], USAGE))
+    monkeypatch.setattr(answer_mod, "log_turn", lambda *a, **k: None)
+    assert answer_mod.answer_question("q")["answer"] == NO_INFO
+
+
+def test_a_failed_booking_is_stated_even_if_the_model_claims_success(monkeypatch):
+    trace = [{"name": "find_doctors", "args": {}, "ok": True, "error": None, "note": None},
+             {"name": "book_appointment", "args": {}, "ok": False, "error": "That slot has just been taken.", "note": None}]
+    monkeypatch.setattr(answer_mod, "hybrid_search", lambda q, limit=5: [CHUNK])
+    monkeypatch.setattr(answer_mod, "get_conn", lambda: _FakeConn())
+    monkeypatch.setattr(answer_mod, "run_agent", lambda *a, **k: (
+        {"answerable": True, "answer": "Booked!", "citations": [], "medical_concern": False}, trace, USAGE))
+    monkeypatch.setattr(answer_mod, "log_turn", lambda *a, **k: None)
+    text = answer_mod.answer_question("q")["answer"]
+    assert "could not be completed" in text and "taken" in text
+
+
+def test_a_successful_booking_is_confirmed_by_code(monkeypatch):
+    trace = [{"name": "book_appointment", "args": {}, "ok": True, "error": None,
+              "note": "Appointment 7 is confirmed for 2026-12-29T10:00:00+05:30."}]
+    monkeypatch.setattr(answer_mod, "hybrid_search", lambda q, limit=5: [CHUNK])
+    monkeypatch.setattr(answer_mod, "get_conn", lambda: _FakeConn())
+    monkeypatch.setattr(answer_mod, "run_agent", lambda *a, **k: (
+        {"answerable": True, "answer": "All set.", "citations": [], "medical_concern": False}, trace, USAGE))
+    monkeypatch.setattr(answer_mod, "log_turn", lambda *a, **k: None)
+    assert answer_mod.answer_question("q")["answer"].endswith("Appointment 7 is confirmed for 2026-12-29T10:00:00+05:30.")

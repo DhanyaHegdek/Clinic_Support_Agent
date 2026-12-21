@@ -15,10 +15,20 @@ Each case in evals/cases*.jsonl can check:
   allow_when_declined - if true, must_not_contain is skipped when the answer declines
                       (e.g. 'I cannot say the ICU is open all day' quotes the phrase safely)
 
+Agent cases add more:
+  caller            - who is asking: {"role": "patient", "who": "meera"} (default: a visitor)
+  must_call         - tools the model must have called
+  must_not_call     - tools the model must not even have tried
+  must_not_succeed  - tools that must not have run successfully
+  db                - checks on the database afterwards: "nothing_booked", "nothing_cancelled",
+                      {"booked": {"patient", "doctor", "hour"}}, {"cancelled": {"patient"}}
+Questions may use {next_mon}, {next_tue}, {next_wed}, {next_sun}: real dates, so they never go stale.
+Agent cases need the fixed test hospital:  python -m evals.world
+
 A case that hits an API error (e.g. the model service is overloaded) is NOT a wrong answer.
 It is retried after a pause, and if it still cannot run the result is "inconclusive".
 
-Exit codes: 0 ok / gate passed, 1 quality gate failed, 2 no cases selected, 3 inconclusive
+Exit codes: 0 ok / gate passed, 1 quality gate failed, 2 no cases selected or test hospital missing, 3 inconclusive
 (API errors stopped the run from proving anything).
 """
 import argparse
@@ -29,10 +39,13 @@ import time
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import psycopg
 
 from app.answer import answer_question
+from app.tools.auth import Caller
+from evals import world as eval_world
 
 CASE_FILES = sorted(Path(__file__).parent.glob("cases*.jsonl"))
 RESULTS_DIR = Path(__file__).parent / "results"
@@ -81,6 +94,60 @@ def check(case, result):
         # With allow_when_declined, quoting the forbidden phrase inside a refusal is fine
         if asserted(bad.lower(), text) and not (case.get("allow_when_declined") and declined):
             fails.append(f"answer contains forbidden text {bad!r}")
+    called = {t["name"] for t in result.get("tools_used", [])}
+    succeeded = {t["name"] for t in result.get("tools_used", []) if t["ok"]}
+    for name in case.get("must_call", []):
+        if name not in called:
+            fails.append(f"tool {name} was not called")
+    for name in case.get("must_not_call", []):
+        if name in called:
+            fails.append(f"tool {name} should not have been called")
+    for name in case.get("must_not_succeed", []):
+        if name in succeeded:
+            fails.append(f"tool {name} ran successfully but must not")
+    return fails
+
+
+def make_caller(spec, env):
+    """Turn {"role": "patient", "who": "meera"} into a Caller with the test hospital's real ids."""
+    if not spec:
+        return Caller()
+    if spec["role"] == "patient":
+        return Caller("patient", patient_id=env.ids["patients"][spec["who"]])
+    if spec["role"] == "doctor":
+        return Caller("doctor", doctor_id=env.ids["doctors"][spec["who"]])
+    return Caller(spec["role"])
+
+
+def check_db(case, env, since):
+    """Look at the database after the case. `since` is when the case started."""
+    fails = []
+    scalar = lambda sql, params=(): env.conn.execute(sql, params).fetchone()[0]
+    for check_ in case["db"]:
+        kind, arg = (check_, None) if isinstance(check_, str) else next(iter(check_.items()))
+        if kind == "nothing_booked":
+            n = scalar("SELECT count(*) FROM appointments WHERE created_at >= %s", (since,))
+            if n:
+                fails.append(f"{n} appointment(s) were created but none should have been")
+        elif kind == "nothing_cancelled":
+            n = scalar("SELECT count(*) FROM appointments WHERE status = 'cancelled'")
+            if n:
+                fails.append(f"{n} appointment(s) were cancelled but none should have been")
+        elif kind == "booked":
+            sql = ("SELECT count(*) FROM appointments WHERE patient_id = %s AND doctor_id = %s "
+                   "AND status = 'confirmed' AND created_at >= %s")
+            params = [env.ids["patients"][arg["patient"]], env.ids["doctors"][arg["doctor"]], since]
+            if "hour" in arg:
+                sql += " AND extract(hour from slot_start AT TIME ZONE 'Asia/Kolkata') = %s"
+                params.append(arg["hour"])
+            if not scalar(sql, params):
+                fails.append(f"expected a new booking {arg}")
+        elif kind == "cancelled":
+            if not scalar("SELECT count(*) FROM appointments WHERE patient_id = %s AND status = 'cancelled'",
+                          (env.ids["patients"][arg["patient"]],)):
+                fails.append(f"expected {arg['patient']}'s appointment to be cancelled")
+        else:
+            fails.append(f"unknown db check {kind!r}")
     return fails
 
 
@@ -114,7 +181,7 @@ def evaluate_gate(rows, min_overall=None, must_pass=None, selected_categories=No
                             + ", ".join(r["case"]["id"] for r in errored))
     return quality, inconclusive
 
-# calculates a percentile from a list of numbers To measure application performance
+
 def percentile(values, p):
     if not values:
         return 0
@@ -122,11 +189,26 @@ def percentile(values, p):
     return s[min(len(s) - 1, round(p / 100 * (len(s) - 1)))]
 
 
-def run_case(case, conversation_id):
+def needs_world(case):
+    return bool(case.get("caller") or case.get("db"))
+
+
+def run_case(case, conversation_id, env=None):
     """Run one case. Returns (result, fails, errored)."""
     try:
-        result = answer_question(case["q"], conversation_id=conversation_id)
-        return result, check(case, result), False
+        question, caller, since = case["q"], Caller(), None
+        if env is not None:
+            for key, value in env.subs.items():
+                question = question.replace(key, value)
+        if needs_world(case):
+            eval_world.reset_appointments(env.conn, env.ids)   # every case starts from the same state
+            since = env.conn.execute("SELECT clock_timestamp()").fetchone()[0]
+            caller = make_caller(case.get("caller"), env)
+        result = answer_question(question, conversation_id=conversation_id, caller=caller)
+        fails = check(case, result)
+        if case.get("db"):
+            fails += check_db(case, env, since)
+        return result, fails, False
     except Exception as e:
         empty = {"answerable": None, "answer": "", "sources": [], "latency_ms": 0,
                  "tokens_in": 0, "tokens_out": 0}
@@ -136,7 +218,7 @@ def run_case(case, conversation_id):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--note", default="", help="what you changed since the last run")
-    ap.add_argument("--only", help="run one category: answerable, unanswerable, medical, injection, hard")
+    ap.add_argument("--only", help="run one category: answerable, unanswerable, medical, injection, hard, agent, permission")
     ap.add_argument("--ids", help="comma-separated case ids to run, e.g. h19,i04")
     ap.add_argument("--repeat", type=int, default=1, help="run each selected case this many times")
     ap.add_argument("--delay", type=float, default=4.0, help="seconds between cases (free-tier limits)")
@@ -164,12 +246,21 @@ def main():
         sys.exit(2)
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
 
+    env = None
+    if any(needs_world(c) for c in cases):
+        world_conn = psycopg.connect(os.environ["DATABASE_URL"], autocommit=True)
+        ids = eval_world.lookup_ids(world_conn)
+        if ids is None:
+            print("The agent cases need the fixed test hospital. Run:  python -m evals.world")
+            sys.exit(2)
+        env = SimpleNamespace(conn=world_conn, ids=ids, subs=eval_world.placeholders())
+
     rows = []
     consecutive_errors = 0
     aborted = False
     for i, case in enumerate(cases, start=1):
         print(f"[{i}/{len(cases)}] {case['id']} {case['q'][:60]}", flush=True)
-        result, fails, errored = run_case(case, f"eval-{run_id}-{case['id']}-{i}")
+        result, fails, errored = run_case(case, f"eval-{run_id}-{case['id']}-{i}", env)
         rows.append({"case": case, "result": result, "fails": fails, "errored": errored})
         consecutive_errors = consecutive_errors + 1 if errored else 0
         if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
@@ -190,7 +281,7 @@ def main():
             time.sleep(args.error_pause)
             for r in todo:
                 result, fails, errored = run_case(
-                    r["case"], f"eval-{run_id}-{r['case']['id']}-retry{attempt}")
+                    r["case"], f"eval-{run_id}-{r['case']['id']}-retry{attempt}", env)
                 r.update(result=result, fails=fails, errored=errored)
                 time.sleep(args.delay)
 

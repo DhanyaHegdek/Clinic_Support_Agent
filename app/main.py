@@ -3,11 +3,13 @@ import time
 from typing import Literal
 
 import psycopg
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .answer import answer_question
+from .db import get_conn
 from .retrieval.search import search
+from .tools.auth import Caller
 
 app = FastAPI(title="Support Agent")
 
@@ -53,17 +55,38 @@ def search_endpoint(
     }
 
 
+def get_caller(x_demo_user: str | None = Header(default=None)):
+    """Who is asking? DEMO ONLY: a username in the X-Demo-User header, looked up in app_users.
+
+    Anyone can send any username, so this is NOT real authentication. It exists so the roles
+    can be demonstrated. A real deployment replaces this one function with a login system
+    (JWT or OAuth) that returns the same Caller. It only works when ALLOW_DEMO_USERS=true.
+    """
+    if not x_demo_user:
+        return Caller()  # not signed in: a visitor
+    if os.environ.get("ALLOW_DEMO_USERS", "").lower() != "true":
+        raise HTTPException(status_code=403, detail="Demo users are disabled (set ALLOW_DEMO_USERS=true).")
+    with get_conn() as conn:
+        row = conn.execute("SELECT role, doctor_id, patient_id FROM app_users WHERE username = %s",
+                           (x_demo_user,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=401, detail="Unknown demo user.")
+    return Caller(role=row[0], doctor_id=row[1], patient_id=row[2])
+
+
 class AskRequest(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
     conversation_id: str | None = None
 
 
 @app.post("/ask")
-def ask(req: AskRequest):
+def ask(req: AskRequest, caller: Caller = Depends(get_caller)):
     try:
-        result = answer_question(req.question, req.conversation_id)
+        result = answer_question(req.question, req.conversation_id, caller=caller)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"answer failed: {type(e).__name__}: {e}")
     result.pop("retrieved_chunk_ids")  # internal detail, kept in the messages table
     result.pop("raw_model", None)      # internal debugging detail, kept in eval result files
+    result.pop("trace", None)          # tool arguments stay in the messages table
+    result.pop("caller_role", None)
     return result

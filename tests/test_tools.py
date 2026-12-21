@@ -3,75 +3,13 @@
 They run against the real schema inside a transaction that is rolled back, so they never
 leave data behind. They are skipped when no database is reachable.
 """
-import os
-import uuid
-from datetime import datetime, timedelta
-from types import SimpleNamespace
+from datetime import timedelta
 
-import psycopg
 import pytest
 
 from app.tools import hospital as h
 from app.tools.auth import Caller, InvalidRequest, NotFound, PermissionDenied, SlotTaken
-
-
-@pytest.fixture
-def conn():
-    url = os.environ.get("DATABASE_URL")
-    if not url:
-        pytest.skip("DATABASE_URL is not set")
-    try:
-        c = psycopg.connect(url, connect_timeout=3)
-    except psycopg.OperationalError:
-        pytest.skip("database is not reachable")
-    try:
-        yield c
-    finally:
-        c.rollback()
-        c.close()
-
-
-def _insert(conn, sql, params):
-    return conn.execute(sql + " RETURNING id", params).fetchone()[0]
-
-
-@pytest.fixture
-def world(conn):
-    """A small hospital: 1 department, 3 beds (1 occupied), 2 doctors, 2 patients."""
-    tag = uuid.uuid4().hex[:8]
-    dept = _insert(conn, "INSERT INTO departments (name) VALUES (%s)", (f"TestDept {tag}",))
-    ward = _insert(conn, "INSERT INTO wards (department_id, name, ward_type) VALUES (%s, %s, 'general')",
-                   (dept, f"TestWard {tag}"))
-    beds = [_insert(conn, "INSERT INTO beds (ward_id, bed_number) VALUES (%s, %s)", (ward, n))
-            for n in (1, 2, 3)]
-    doc_sql = ("INSERT INTO doctors (full_name, specialization, department_id, qualifications, "
-               "years_experience, bio, email) VALUES (%s, %s, %s, 'MBBS, MD', 10, 'A test doctor.', %s)")
-    doc1 = _insert(conn, doc_sql, (f"Dr. One {tag}", f"Testologist {tag}", dept, f"one{tag}@t.test"))
-    doc2 = _insert(conn, doc_sql, (f"Dr. Two {tag}", f"Testologist {tag}", dept, f"two{tag}@t.test"))
-    pat_sql = "INSERT INTO patients (full_name, date_of_birth, gender) VALUES (%s, '1990-01-01', 'female')"
-    pat1 = _insert(conn, pat_sql, (f"Pat One {tag}",))
-    pat2 = _insert(conn, pat_sql, (f"Pat Two {tag}",))
-    conn.execute("INSERT INTO assignments (doctor_id, patient_id) VALUES (%s, %s)", (doc1, pat1))
-    conn.execute("INSERT INTO admissions (patient_id, bed_id, reason) VALUES (%s, %s, 'test')", (pat1, beds[0]))
-    conn.execute("INSERT INTO prescriptions (patient_id, doctor_id, medication, dosage, frequency, "
-                 "duration_days) VALUES (%s, %s, 'Paracetamol', '500 mg', 'Every 8 hours', 5)", (pat1, doc1))
-    return SimpleNamespace(
-        tag=tag, dept_name=f"TestDept {tag}", spec=f"Testologist {tag}", ward_name=f"TestWard {tag}",
-        doc1=doc1, doc2=doc2, pat1=pat1, pat2=pat2,
-        visitor=Caller(), nurse=Caller("nurse"), admin=Caller("admin"),
-        patient1=Caller("patient", patient_id=pat1), patient2=Caller("patient", patient_id=pat2),
-        doctor1=Caller("doctor", doctor_id=doc1), doctor2=Caller("doctor", doctor_id=doc2))
-
-
-def _future_day(weekday=0, min_days=7):
-    d = h._now().date() + timedelta(days=min_days)
-    while d.weekday() != weekday:
-        d += timedelta(days=1)
-    return d
-
-
-def _slot(day, hour, minute=0):
-    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=h.HOSPITAL_TZ)
+from tests.helpers import future_day as _future_day, insert as _insert, slot as _slot
 
 
 # ---------- the caller ----------
@@ -101,6 +39,14 @@ def test_anyone_can_find_doctors_and_wildcards_are_escaped(conn, world):
     found = h.find_doctors(conn, world.visitor, world.spec)
     assert {d["doctor_id"] for d in found} == {world.doc1, world.doc2}
     assert h.find_doctors(conn, world.visitor, "%") == []  # '%' is searched literally, not as a wildcard
+
+
+def test_doctors_can_be_found_by_name(conn, world):
+    found = h.find_doctors(conn, world.visitor, name="Dr. One " + world.tag)
+    assert [d["doctor_id"] for d in found] == [world.doc1]
+    both = h.find_doctors(conn, world.visitor, specialty=world.spec, name="Two")
+    assert [d["doctor_id"] for d in both] == [world.doc2]
+    assert h.find_doctors(conn, world.visitor, name="No Such Doctor " + world.tag) == []
 
 
 def test_doctor_profile_hides_the_email(conn, world):

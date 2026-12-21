@@ -112,6 +112,15 @@ def main():
             )
             patient_ids.append(cur.fetchone()[0])
 
+        # Demo logins (see get_caller in main.py): admin, nurse1, doctor1..14, patient1..10
+        cur.execute("INSERT INTO app_users (username, role) VALUES ('admin', 'admin'), ('nurse1', 'nurse')")
+        for n, doc_id in enumerate(all_doctors, start=1):
+            cur.execute("INSERT INTO app_users (username, role, doctor_id) VALUES (%s, 'doctor', %s)",
+                        (f"doctor{n}", doc_id))
+        for n, pid in enumerate(patient_ids[:10], start=1):
+            cur.execute("INSERT INTO app_users (username, role, patient_id) VALUES (%s, 'patient', %s)",
+                        (f"patient{n}", pid))
+
         # Admissions + assignments (admitted patients get a doctor from the bed's department)
         random.shuffle(free_beds)
         assigned = {}  # patient_id -> doctor_id
