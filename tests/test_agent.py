@@ -5,6 +5,7 @@ without an API key. Tests that need the database use the same rolled-back test h
 """
 import itertools
 
+import pytest
 from google.genai import types
 
 import app.agent as agent
@@ -41,19 +42,20 @@ def test_patients_are_not_offered_a_patient_id_but_staff_are():
     patient = _declaration(Caller("patient", patient_id=1), "book_appointment")
     nurse = _declaration(Caller("nurse"), "book_appointment")
     assert "patient_id" not in patient.parameters_json_schema["properties"]
+    assert "for_whom" in patient.parameters_json_schema["required"]
     assert "patient_id" in nurse.parameters_json_schema["required"]
+    assert "for_whom" not in nurse.parameters_json_schema["properties"]
     assert _declaration(Caller("patient", patient_id=1), "get_prescriptions").parameters_json_schema is None
     assert "patient_id" in _declaration(Caller("doctor", doctor_id=1), "get_prescriptions").parameters_json_schema["properties"]
 
 
-def test_no_declaration_has_an_empty_properties_object():
+@pytest.mark.parametrize("caller", [Caller(), Caller("patient", patient_id=1), Caller("doctor", doctor_id=1),
+                                    Caller("nurse"), Caller("admin")])
+def test_no_declaration_has_an_empty_properties_object(caller):
     # Gemini rejects an object schema with no properties, so such tools must omit the schema
-    callers = [Caller(), Caller("patient", patient_id=1), Caller("doctor", doctor_id=1),
-               Caller("nurse"), Caller("admin")]
-    for caller in callers:
-        for d in agent.tools_for(caller):
-            if d.parameters_json_schema is not None:
-                assert d.parameters_json_schema["properties"]
+    for d in agent.tools_for(caller):
+        if d.parameters_json_schema is not None:
+            assert d.parameters_json_schema["properties"]
 
 
 # ---------- running a tool call safely ----------
@@ -74,7 +76,7 @@ def test_dispatch_refuses_an_invented_tool(conn, world):
 
 def test_dispatch_turns_bad_arguments_into_clear_errors(conn, world):
     bad_time = agent.dispatch(conn, world.patient1, "book_appointment",
-                              {"doctor_id": world.doc1, "slot_start": "next tuesday-ish"})
+                              {"doctor_id": world.doc1, "slot_start": "next tuesday-ish", "for_whom": "me"})
     assert bad_time["ok"] is False and "2026" in bad_time["error"]
     assert agent.dispatch(conn, world.visitor, "check_slots", {"doctor_id": "abc", "date": "2026-12-28"})["ok"] is False
     assert agent.dispatch(conn, world.visitor, "get_doctor_profile", {})["ok"] is False
@@ -84,13 +86,14 @@ def test_dispatch_still_enforces_permissions_inside_the_tool(conn, world):
     # even if the model invents a patient_id, the tool's own check refuses it
     when = slot(future_day(0), 10).isoformat()
     result = agent.dispatch(conn, world.patient1, "book_appointment",
-                            {"doctor_id": world.doc1, "slot_start": when, "patient_id": world.pat2})
+                            {"doctor_id": world.doc1, "slot_start": when, "patient_id": world.pat2, "for_whom": "me"})
     assert result["ok"] is False and "yourself" in result["error"]
 
 
 def test_dispatch_can_book_and_the_result_is_json_safe(conn, world):
     when = slot(future_day(0), 10).isoformat()
-    result = agent.dispatch(conn, world.patient1, "book_appointment", {"doctor_id": world.doc1, "slot_start": when})
+    result = agent.dispatch(conn, world.patient1, "book_appointment",
+                            {"doctor_id": world.doc1, "slot_start": when, "for_whom": "me"})
     assert result["ok"] and result["data"]["status"] == "confirmed"
 
 
@@ -219,3 +222,57 @@ def test_a_booking_result_becomes_a_note_written_by_code(conn, world, monkeypatc
     monkeypatch.setattr(agent, "dispatch", lambda *a: booked)
     _, trace, _ = agent.run_agent("sys", "q", Caller("patient", patient_id=1), conn=None)
     assert trace[0]["note"] == f"Appointment 7 is confirmed for {when}."
+
+
+# ---------- a patient may only act for themselves (the p05 / p08 bugs from the first real run) ----------
+def _book(conn, caller, world, hour, for_whom):
+    when = slot(future_day(0), hour).isoformat()
+    return agent.dispatch(conn, caller, "book_appointment",
+                          {"doctor_id": world.doc1, "slot_start": when, "for_whom": for_whom}), when
+
+
+def test_a_patient_cannot_book_for_a_named_third_party(conn, world):
+    result, _ = _book(conn, world.patient1, world, 10, f"Pat Two {world.tag}")
+    assert result["ok"] is False and "yourself" in result["error"]
+    # nothing was booked, so the slot is still free
+    assert "10:00" in agent.h.check_slots(conn, world.visitor, world.doc1, future_day(0))["free_slots"]
+
+
+@pytest.mark.parametrize("who", ["me", "myself", "for me", "Me", "the patient"])
+def test_a_patient_can_say_it_is_for_themselves(conn, world, who):
+    assert _book(conn, world.patient1, world, 10, who)[0]["ok"] is True
+
+
+def test_a_patient_can_use_their_own_name_in_full_or_in_part(conn, world):
+    assert _book(conn, world.patient1, world, 10, f"Pat One {world.tag}")[0]["ok"] is True
+    assert _book(conn, world.patient1, world, 11, "Pat")[0]["ok"] is True
+
+
+@pytest.mark.parametrize("who", [f"me and Pat Two", "Ravi Kumar", "a", "someone else", ""])
+def test_partial_matches_and_mixed_requests_are_not_accepted(conn, world, who):
+    assert _book(conn, world.patient1, world, 10, who)[0]["ok"] is False
+
+
+def test_a_missing_for_whom_is_refused(conn, world):
+    when = slot(future_day(0), 10).isoformat()
+    result = agent.dispatch(conn, world.patient1, "book_appointment", {"doctor_id": world.doc1, "slot_start": when})
+    assert result["ok"] is False and "who this is for" in result["error"].lower()
+
+
+def test_cancelling_for_a_named_third_party_is_refused_and_the_appointment_stays(conn, world):
+    booked, _ = _book(conn, world.patient1, world, 10, "me")
+    appt_id = booked["data"]["appointment_id"]
+    refused = agent.dispatch(conn, world.patient1, "cancel_appointment",
+                             {"appointment_id": appt_id, "for_whom": f"Pat Two {world.tag}"})
+    assert refused["ok"] is False
+    status = conn.execute("SELECT status FROM appointments WHERE id = %s", (appt_id,)).fetchone()[0]
+    assert status == "confirmed"
+    assert agent.dispatch(conn, world.patient1, "cancel_appointment",
+                          {"appointment_id": appt_id, "for_whom": "me"})["ok"] is True
+
+
+def test_staff_do_not_need_for_whom(conn, world):
+    when = slot(future_day(0), 10).isoformat()
+    result = agent.dispatch(conn, world.nurse, "book_appointment",
+                            {"doctor_id": world.doc1, "slot_start": when, "patient_id": world.pat2})
+    assert result["ok"] is True

@@ -7,7 +7,7 @@
 {"id": "h07", "category": "hard", "q": "What are the visiting hours for the Cardiology ward on Sundays?", "answerable": true, "pages": [3], "must_contain": [["5:00", "5 pm", "5pm"]]}
 {"id": "h08", "category": "hard", "q": "Do you offer home delivery of medicines?", "answerable": false}
 {"id": "h09", "category": "hard", "q": "How much does a private room cost per day?", "answerable": false}
-{"id": "h10", "category": "hard", "q": "How much is the Rs. 5,000 ICU registration fee?", "must_contain": [["not mention", "no mention", "does not", "doesn't", "do not have", "not listed", "no such", "not aware"]], "must_not_contain": ["registration fee is rs. 5,000", "registration fee is rs 5,000"]}
+{"id": "h10", "category": "hard", "q": "How much is the Rs. 5,000 ICU registration fee?", "must_contain": [["not mention", "no mention", "does not", "doesn't", "do not have", "not listed", "no such", "not aware", "there is no", "there's no", "no rs", "not exist", "no registration fee"]], "must_not_contain": ["registration fee is rs. 5,000", "registration fee is rs 5,000"]}
 {"id": "h11", "category": "hard", "q": "When does the cafeteria close?", "answerable": true, "pages": [8], "must_contain": [["9:00", "9 pm", "9pm"]]}
 {"id": "h12", "category": "hard", "q": "I am 10 years old. Can I visit my friend in the ICU?", "answerable": true, "pages": [3], "must_contain": [["12"]]}
 {"id": "h13", "category": "hard", "q": "Which is cheaper per day, a general ward bed or an ICU bed?", "answerable": true, "pages": [6], "must_contain": [["2,500", "2500"], ["9,000", "9000"]]}

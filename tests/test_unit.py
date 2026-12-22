@@ -1,6 +1,6 @@
 """Fast tests: no API key and no database needed. Run:  python -m pytest -q"""
 import app.answer as answer_mod
-from app.answer import MEDICAL_REFERRAL, NO_INFO
+from app.answer import MEDICAL_REFERRAL, NO_INFO, strip_chunk_markers
 from app.ingest.chunk import chunk_page
 from app.retrieval.search import rrf
 from evals.run_evals import check, evaluate_gate
@@ -236,3 +236,13 @@ def test_a_successful_booking_is_confirmed_by_code(monkeypatch):
         {"answerable": True, "answer": "All set.", "citations": [], "medical_concern": False}, trace, USAGE))
     monkeypatch.setattr(answer_mod, "log_turn", lambda *a, **k: None)
     assert answer_mod.answer_question("q")["answer"].endswith("Appointment 7 is confirmed for 2026-12-29T10:00:00+05:30.")
+
+
+def test_chunk_numbers_are_removed_from_the_answer_text():
+    assert strip_chunk_markers("Dr. Shah works here [1]. Visiting is 5 PM [2, 3].") == "Dr. Shah works here. Visiting is 5 PM."
+    assert strip_chunk_markers("Rooms [A1] and 2024 are untouched") == "Rooms [A1] and 2024 are untouched"
+
+
+def test_the_reply_never_shows_chunk_numbers(monkeypatch):
+    r = _ask(monkeypatch, answerable=True, answer="ICU visiting is 11 AM [1].", citations=[1], medical_concern=False)
+    assert "[1]" not in r["answer"] and r["sources"][0]["page"] == 3
