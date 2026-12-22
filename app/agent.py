@@ -203,7 +203,7 @@ def check_for_whom(conn, caller, args):
         return
     row = conn.execute("SELECT full_name FROM patients WHERE id = %s", (caller.patient_id,)).fetchone()
     own = set(re.findall(r"[a-z]+", (row[0] if row else "").lower()))
-    if own and who <= own:
+    if own and who == own:
         return
     raise PermissionDenied("You can only book or cancel appointments for yourself. Someone else's "
                            "appointment has to be handled by them or by hospital staff.")
@@ -230,6 +230,8 @@ def dispatch(conn, caller, name, args):
             check_for_whom(conn, caller, args)
         data = spec.fn(conn, caller, **spec.parse(args, caller))
         return {"ok": True, "data": json.loads(json.dumps(data, default=str))}
+    except PermissionDenied as e:
+        return {"ok": False, "error": str(e), "denied": True}
     except ToolError as e:
         return {"ok": False, "error": str(e)}
     except Exception as e:  # a bug must not reach the person, and must not crash the request
@@ -285,6 +287,7 @@ def run_agent(system, user_prompt, caller, conn, history=None, max_steps=MAX_STE
     contents = list(history or []) + [types.Content(role="user", parts=[types.Part(text=user_prompt)])]
     trace = []
     totals = {"tokens_in": 0, "tokens_out": 0, "retries": 0}
+    writes_blocked = False
     for _ in range(max_steps):
         resp, usage = generate_step(system, contents, declarations)
         for key in totals:
@@ -302,7 +305,12 @@ def run_agent(system, user_prompt, caller, conn, history=None, max_steps=MAX_STE
         parts = []
         for call in data_calls:
             args = dict(call.args or {})
-            result = dispatch(conn, caller, call.name, args)
+            if writes_blocked and call.name in WRITE_TOOLS:
+                result = {"ok": False, "error": "No booking changes can be made for this request."}
+            else:
+                result = dispatch(conn, caller, call.name, args)
+            if call.name in WRITE_TOOLS and result.get("denied"):
+                writes_blocked = True
             note = action_note(call.name, result["data"]) if result["ok"] and call.name in WRITE_TOOLS else None
             trace.append({"name": call.name, "args": args, "ok": result["ok"],
                           "error": result.get("error"), "note": note})

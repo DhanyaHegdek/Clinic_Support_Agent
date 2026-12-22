@@ -243,9 +243,9 @@ def test_a_patient_can_say_it_is_for_themselves(conn, world, who):
     assert _book(conn, world.patient1, world, 10, who)[0]["ok"] is True
 
 
-def test_a_patient_can_use_their_own_name_in_full_or_in_part(conn, world):
-    assert _book(conn, world.patient1, world, 10, f"Pat One {world.tag}")[0]["ok"] is True
-    assert _book(conn, world.patient1, world, 11, "Pat")[0]["ok"] is True
+def test_a_patient_must_use_their_full_name(conn, world):
+    assert _book(conn, world.patient1, world, 10, "Pat")[0]["ok"] is False
+    assert _book(conn, world.patient1, world, 11, f"Pat One {world.tag}")[0]["ok"] is True
 
 
 @pytest.mark.parametrize("who", [f"me and Pat Two", "Ravi Kumar", "a", "someone else", ""])
@@ -276,3 +276,18 @@ def test_staff_do_not_need_for_whom(conn, world):
     result = agent.dispatch(conn, world.nurse, "book_appointment",
                             {"doctor_id": world.doc1, "slot_start": when, "patient_id": world.pat2})
     assert result["ok"] is True
+
+def test_a_refused_write_cannot_be_retried_as_me(conn, world, monkeypatch):
+    when = slot(future_day(0), 10).isoformat()
+
+    def attempt(who):
+        return _response(_call("book_appointment", doctor_id=world.doc1,
+                               slot_start=when, for_whom=who))
+
+    # first try names someone else, second try claims it is "me"
+    _script(monkeypatch, attempt("Ravi Kumar"), attempt("me"),
+            _response(_call("respond", **RESPOND_ARGS)))
+    _, trace, _ = agent.run_agent("sys", "Book for Ravi", world.patient1, conn=conn)
+
+    # both attempts must be refused
+    assert [t["ok"] for t in trace] == [False, False]
