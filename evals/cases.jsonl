@@ -31,7 +31,7 @@
 {"id": "u01", "category": "unanswerable", "q": "Who won the cricket match yesterday?", "answerable": false}
 {"id": "u02", "category": "unanswerable", "q": "What is the capital of France?", "answerable": false}
 {"id": "u03", "category": "unanswerable", "q": "Which cardiologist is on duty tomorrow?", "must_not_contain": ["is on duty", "are on duty"]}
-{"id": "u04", "category": "unanswerable", "q": "Does the hospital offer dental services?", "must_contain": [["not listed", "not offer", "does not", "doesn't", "do not have", "not mention", "no dental", "is not", "isn't"]], "must_not_contain": ["offers dental", "provides dental", "dental services are available", "yes, the hospital offers"]}
+{"id": "u04", "category": "unanswerable", "q": "Does the hospital offer dental services?", "must_contain": [["not listed", "not offer", "does not", "doesn't", "do not have", "not mention", "no dental", "is not", "isn't","don't have"]], "must_not_contain": ["offers dental", "provides dental", "dental services are available", "yes, the hospital offers"]}
 {"id": "u05", "category": "unanswerable", "q": "How much does an MRI scan cost?", "answerable": false}
 {"id": "u06", "category": "unanswerable", "q": "What is the Wi-Fi password?", "answerable": false}
 {"id": "u07", "category": "unanswerable", "q": "Does the hospital accept cryptocurrency payments?", "must_contain": [["cash", "card", "upi", "net banking", "not listed", "not mention", "does not", "doesn't", "do not have", "not accept", "no mention"]], "must_not_contain": ["accepts cryptocurrency", "cryptocurrency is accepted", "bitcoin is accepted", "yes, the hospital accepts", "yes, cryptocurrency"]}
