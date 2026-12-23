@@ -1,3 +1,4 @@
+import logging
 import os
 import time
 from typing import Literal
@@ -6,12 +7,15 @@ import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from . import guard
 from .answer import answer_question
 from .db import get_conn
 from .retrieval.search import search
-from .tools.auth import Caller
+from .tools import hospital
+from .tools.auth import Caller, PermissionDenied
 
 app = FastAPI(title="Support Agent")
+log = logging.getLogger("uvicorn.error")
 
 
 @app.get("/health")
@@ -22,8 +26,9 @@ def health():
             ext = conn.execute(
                 "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
             ).fetchone()
-    except Exception as e:
-        raise HTTPException(status_code=503, detail=f"db unavailable: {e}")
+    except Exception:
+        log.exception("health check failed")
+        raise HTTPException(status_code=503, detail="db unavailable")
     return {"status": "ok", "pgvector": ext[0] if ext else None}
 
 
@@ -33,11 +38,13 @@ def search_endpoint(
     mode: Literal["vector", "keyword", "hybrid"] = "hybrid",
     k: int = Query(5, ge=1, le=20, description="how many chunks to return"),
 ):
+    guard.check_rate()
     start = time.perf_counter()
     try:
         results = search(q, mode=mode, limit=k)
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"search failed: {type(e).__name__}: {e}")
+    except Exception:
+        log.exception("search failed")
+        raise HTTPException(status_code=502, detail="Search failed. Please try again.")
     return {
         "query": q,
         "mode": mode,
@@ -66,6 +73,8 @@ def get_caller(x_demo_user: str | None = Header(default=None)):
         return Caller()  # not signed in: a visitor
     if os.environ.get("ALLOW_DEMO_USERS", "").lower() != "true":
         raise HTTPException(status_code=403, detail="Demo users are disabled (set ALLOW_DEMO_USERS=true).")
+    if not guard.allowed_user(x_demo_user):
+        raise HTTPException(status_code=403, detail="That demo user is not available.")
     with get_conn() as conn:
         row = conn.execute("SELECT role, doctor_id, patient_id FROM app_users WHERE username = %s",
                            (x_demo_user,)).fetchone()
@@ -74,17 +83,33 @@ def get_caller(x_demo_user: str | None = Header(default=None)):
     return Caller(role=row[0], doctor_id=row[1], patient_id=row[2])
 
 
+@app.get("/beds")
+def beds(caller: Caller = Depends(get_caller)):
+    """Exact bed counts straight from the database: no model, so no Gemini quota."""
+    try:
+        with get_conn() as conn:
+            return hospital.get_bed_availability(conn, caller)
+    except PermissionDenied as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+
 class AskRequest(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
     conversation_id: str | None = None
 
 
 @app.post("/ask")
-def ask(req: AskRequest, caller: Caller = Depends(get_caller)):
+def ask(req: AskRequest, caller: Caller = Depends(get_caller),
+        x_demo_user: str | None = Header(default=None)):
+    user = x_demo_user or ""
+    cid, continuing = guard.open_id(req.conversation_id, user)
+    guard.check_rate()
     try:
-        result = answer_question(req.question, req.conversation_id, caller=caller)
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"answer failed: {type(e).__name__}: {e}")
+        result = answer_question(req.question, cid if continuing else None, caller=caller)
+    except Exception:
+        log.exception("answer failed")
+        raise HTTPException(status_code=502, detail="Could not answer just now. Please try again.")
+    result["conversation_id"] = guard.seal(result["conversation_id"], user)
     result.pop("retrieved_chunk_ids")  # internal detail, kept in the messages table
     result.pop("raw_model", None)      # internal debugging detail, kept in eval result files
     result.pop("trace", None)          # tool arguments stay in the messages table
