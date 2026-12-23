@@ -257,5 +257,7 @@ tests/               unit tests, including database-backed tests of the tools
 - [ ] Analytics dashboard; real-time chat (stretch)
 
 ---
+## Live demo
+[Open the Hospital AI Assistant](https://clinicsupportagent-bqksxwp8jbjaout8b5gkgq.streamlit.app)
 
-_Built by [your name]. Questions or feedback are welcome through issues._
+Synthetic data only. The free server sleeps when idle, so the first request can take about a minute.
