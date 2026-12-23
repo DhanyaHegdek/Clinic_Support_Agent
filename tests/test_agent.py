@@ -221,7 +221,7 @@ def test_a_booking_result_becomes_a_note_written_by_code(conn, world, monkeypatc
             _response(_call("respond", **RESPOND_ARGS)))
     monkeypatch.setattr(agent, "dispatch", lambda *a: booked)
     _, trace, _ = agent.run_agent("sys", "q", Caller("patient", patient_id=1), conn=None)
-    assert trace[0]["note"] == f"Appointment 7 is confirmed for {when}."
+    assert trace[0]["note"] == f"Appointment 7 is confirmed for {agent.friendly(when)}."
 
 
 # ---------- a patient may only act for themselves (the p05 / p08 bugs from the first real run) ----------

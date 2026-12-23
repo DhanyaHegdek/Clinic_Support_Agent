@@ -80,7 +80,7 @@ def log_turn(conversation_id, question, result):
         print(f"  could not log turn: {e}")
 
 
-def answer_question(question, conversation_id=None, k=5, caller=None):
+def answer_question(question, conversation_id=None, k=5, caller=None, confirm=False):
     """Answer one question for `caller` (default: a visitor who is not signed in).
 
     Pass the conversation_id from a previous reply to continue a conversation.
@@ -98,7 +98,7 @@ def answer_question(question, conversation_id=None, k=5, caller=None):
     with get_conn() as conn:  # one transaction for the whole turn: committed when it ends well
         history = load_history(conn, conversation_id) if continuing else []
         final, trace, usage = run_agent(build_system(SYSTEM_PROMPT, caller), build_prompt(question, chunks),
-                                        caller, conn, history)
+                                        caller, conn, history, confirm=confirm)
     llm_ms = round((time.perf_counter() - t_llm) * 1000)
 
     parsed = None
@@ -149,7 +149,13 @@ def answer_question(question, conversation_id=None, k=5, caller=None):
     if any(lines):
         text = f"{text}\n\n" + "\n".join(line for line in lines if line)
 
+    pending = next((call["pending"] for call in trace if call.get("pending")), None)
+    if pending:  # replace the model's wording, so it cannot claim the change already happened
+        answerable, sources = True, []
+        text = f"Please check and press Confirm.\n\n{pending['summary']}"
+
     result = {
+        "pending": pending,
         "conversation_id": conversation_id,
         "answerable": answerable,
         "answer": text,

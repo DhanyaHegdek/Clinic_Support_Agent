@@ -7,6 +7,7 @@ use, and every call is checked again when it runs.
 """
 import json
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Callable
@@ -209,17 +210,42 @@ def check_for_whom(conn, caller, args):
                            "appointment has to be handled by them or by hospital staff.")
 
 
+def friendly(when):
+    when = datetime.fromisoformat(str(when))
+    if when.tzinfo:
+        when = when.astimezone(h.HOSPITAL_TZ)
+    return f"{when:%A, %d %B %Y at %I:%M %p}"
+
+
+def describe(conn, name, args):
+    """What the person is asked to confirm, written by code from the database, not by the model."""
+    if name == "book_appointment":
+        verb, doctor_id, when = "Book", args["doctor_id"], args["slot_start"]
+        patient_id = args.get("patient_id")
+    else:
+        verb = "Cancel"
+        patient_id, doctor_id, when = conn.execute(
+            "SELECT patient_id, doctor_id, slot_start FROM appointments WHERE id = %s",
+            (int(args["appointment_id"]),)).fetchone()
+    doctor = conn.execute("SELECT full_name FROM doctors WHERE id = %s", (int(doctor_id),)).fetchone()[0]
+    who = ""
+    if patient_id:
+        row = conn.execute("SELECT full_name FROM patients WHERE id = %s", (int(patient_id),)).fetchone()
+        who = f" for {row[0]}" if row else ""
+    return f"{verb} the appointment{who} with {doctor} on {friendly(when)}"
+
+
 def action_note(name, data):
     """A sentence about a successful write action, written from the tool's own result."""
     if name == "book_appointment":
-        return f"Appointment {data['appointment_id']} is confirmed for {data['slot_start']}."
+        return f"Appointment {data['appointment_id']} is confirmed for {friendly(data['slot_start'])}."
     if name == "cancel_appointment":
         note = f"Appointment {data['appointment_id']} has been cancelled."
         return f"{note} {data['note']}" if data.get("note") else note
     return None
 
 
-def dispatch(conn, caller, name, args):
+def dispatch(conn, caller, name, args, preview=False):
     """Run one tool call safely. Always returns {"ok": bool, "data" | "error": ...}."""
     spec = TOOLS.get(name)
     if spec is None or caller.role not in spec.roles:
@@ -228,7 +254,9 @@ def dispatch(conn, caller, name, args):
     try:
         if caller.role == "patient" and name in WRITE_TOOLS:
             check_for_whom(conn, caller, args)
-        data = spec.fn(conn, caller, **spec.parse(args, caller))
+        # preview runs every check, then undoes the change
+        with conn.transaction(force_rollback=preview) if preview else nullcontext():
+            data = spec.fn(conn, caller, **spec.parse(args, caller))
         return {"ok": True, "data": json.loads(json.dumps(data, default=str))}
     except PermissionDenied as e:
         return {"ok": False, "error": str(e), "denied": True}
@@ -277,7 +305,7 @@ def _text_of(resp):
     return "".join(p.text for p in (parts or []) if getattr(p, "text", None))
 
 
-def run_agent(system, user_prompt, caller, conn, history=None, max_steps=MAX_STEPS):
+def run_agent(system, user_prompt, caller, conn, history=None, max_steps=MAX_STEPS, confirm=False):
     """Run the tool loop. Returns (final, trace, usage).
 
     final is the arguments of the `respond` call (or None if the model never finished);
@@ -288,6 +316,7 @@ def run_agent(system, user_prompt, caller, conn, history=None, max_steps=MAX_STE
     trace = []
     totals = {"tokens_in": 0, "tokens_out": 0, "retries": 0}
     writes_blocked = False
+    proposed = False
     for _ in range(max_steps):
         resp, usage = generate_step(system, contents, declarations)
         for key in totals:
@@ -307,13 +336,25 @@ def run_agent(system, user_prompt, caller, conn, history=None, max_steps=MAX_STE
             args = dict(call.args or {})
             if writes_blocked and call.name in WRITE_TOOLS:
                 result = {"ok": False, "error": "No booking changes can be made for this request."}
+            elif proposed and call.name in WRITE_TOOLS:
+                result = {"ok": False, "error": "Only one change can be confirmed at a time."}
+            elif confirm and call.name in WRITE_TOOLS:
+                result = dispatch(conn, caller, call.name, args, preview=True)
             else:
                 result = dispatch(conn, caller, call.name, args)
             if call.name in WRITE_TOOLS and result.get("denied"):
                 writes_blocked = True
-            note = action_note(call.name, result["data"]) if result["ok"] and call.name in WRITE_TOOLS else None
+            pending = None
+            if confirm and result["ok"] and call.name in WRITE_TOOLS:
+                proposed = True
+                pending = {"name": call.name, "args": args, "summary": describe(conn, call.name, args)}
+                result = {"ok": True, "data": "Nothing has changed yet. The person must press Confirm."}
+            note = (action_note(call.name, result["data"])
+                    if result["ok"] and call.name in WRITE_TOOLS and not pending else None)
             trace.append({"name": call.name, "args": args, "ok": result["ok"],
                           "error": result.get("error"), "note": note})
+            if pending:
+                trace[-1]["pending"] = pending
             parts.append(types.Part.from_function_response(name=call.name, response=result))
         contents.append(types.Content(role="user", parts=parts))
     return None, trace, totals

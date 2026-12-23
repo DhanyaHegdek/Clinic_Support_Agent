@@ -7,7 +7,7 @@ import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from . import guard
+from . import agent, guard
 from .answer import answer_question
 from .db import get_conn
 from .retrieval.search import search
@@ -93,6 +93,26 @@ def beds(caller: Caller = Depends(get_caller)):
         raise HTTPException(status_code=403, detail=str(e))
 
 
+class ConfirmRequest(BaseModel):
+    token: str
+
+
+@app.post("/confirm")
+def confirm_action(req: ConfirmRequest, caller: Caller = Depends(get_caller),
+                   x_demo_user: str | None = Header(default=None)):
+    """The only place the web page changes a booking. The model is not involved."""
+    action = guard.open_action(req.token, x_demo_user or "")
+    with get_conn() as conn:
+        result = agent.dispatch(conn, caller, action["name"], action["args"])
+        if result["ok"]:
+            message = agent.action_note(action["name"], result["data"])
+            conn.execute("INSERT INTO messages (conversation_id, role, content) VALUES (%s, 'assistant', %s)",
+                         (action["cid"], message))
+        else:
+            message = f"The action could not be completed: {result['error']}"
+    return {"answer": message}
+
+
 class AskRequest(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
     conversation_id: str | None = None
@@ -105,10 +125,12 @@ def ask(req: AskRequest, caller: Caller = Depends(get_caller),
     cid, continuing = guard.open_id(req.conversation_id, user)
     guard.check_rate()
     try:
-        result = answer_question(req.question, cid if continuing else None, caller=caller)
+        result = answer_question(req.question, cid if continuing else None, caller=caller, confirm=True)
     except Exception:
         log.exception("answer failed")
         raise HTTPException(status_code=502, detail="Could not answer just now. Please try again.")
+    if result.get("pending"):
+        result["pending"] = guard.seal_action(result["pending"], user, result["conversation_id"])
     result["conversation_id"] = guard.seal(result["conversation_id"], user)
     result.pop("retrieved_chunk_ids")  # internal detail, kept in the messages table
     result.pop("raw_model", None)      # internal debugging detail, kept in eval result files

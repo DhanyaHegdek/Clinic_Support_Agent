@@ -1,5 +1,5 @@
 """Protection for a public demo: request limits, allowed demo users, private conversations."""
-import hashlib, hmac, os, secrets, time, uuid
+import base64, hashlib, hmac, json, os, secrets, time, uuid
 from collections import deque
 
 from fastapi import HTTPException
@@ -30,6 +30,25 @@ def _sign(cid, user):
 
 def seal(cid, user):
     return f"{cid}.{_sign(cid, user)}"
+
+
+def seal_action(action, user, cid):
+    """A signed, 10-minute ticket for one booking or cancellation."""
+    body = json.dumps({**action, "cid": cid, "until": time.time() + 600}).encode()
+    return f"{base64.urlsafe_b64encode(body).decode()}.{_sign(body.decode(), user)}"
+
+
+def open_action(token, user):
+    try:
+        encoded, sig = token.split(".")
+        body = base64.urlsafe_b64decode(encoded).decode()
+        if hmac.compare_digest(sig.encode(), _sign(body, user).encode()):
+            action = json.loads(body)
+            if action["until"] > time.time():
+                return action
+    except ValueError:
+        pass
+    raise HTTPException(403, "That request has expired. Please ask again.")
 
 
 def open_id(token, user):
