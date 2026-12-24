@@ -218,6 +218,11 @@ Each case in `evals/cases*.jsonl` can check: whether the assistant answered or d
 
 On push and pull request, GitHub Actions starts a pgvector database, creates the schema from `db/init.sql`, runs the unit tests, ingests the handbook, loads the fixed test hospital and runs all 99 evals against the real model. The Gemini key is stored as a repository secret (`GEMINI_API_KEY`); without it (for example on fork pull requests) only the unit tests run.
 
+## MCP server
+Exposes four read-only tools: find doctors, view a doctor's profile, check free slots and search the handbook. It runs locally and cannot book, cancel or read patient data.
+
+    npx @modelcontextprotocol/inspector docker compose exec -T api python -m app.mcp_server
+
 ## Project structure
 
 ```
@@ -262,7 +267,7 @@ tests/               unit tests, including database-backed tests of the tools
 - [x] Hospital data tools (beds, doctors, appointments, prescriptions) with role-based access, tested against the real schema
 - [x] Tool-calling agent that chooses between documents and tools, with new eval cases (first real run: 93/99, see Results)
 - [x] Ask for confirmation before booking or cancelling
-- [ ] MCP server exposing the hospital tools
+- [x] MCP server exposing the hospital tools
 - [ ] Table-aware PDF extraction, measured with the evals
 - [x] Short conversation memory
 - [ ] Streaming responses
